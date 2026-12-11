@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="A one-button runner where every death leaves a solid body behind — you climb the road your failures build.">
+<meta name="description" content="A one-button runner where every death leaves a solid body behind.">
+<meta name="theme-color" content="#0e0b14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root { color-scheme: dark; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
   body { margin: 0; }
@@ -24,7 +27,8 @@
     --dim: #8b8299;
   }
 
-  html, body { height: 100%; }
+  html { overscroll-behavior: none; }
+  html, body { min-height: 100%; }
 
   body {
     margin: 0;
@@ -42,15 +46,21 @@
     overscroll-behavior: none;
     -webkit-user-select: none;
     user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .hud, .stage, #chips, footer {
+    width: 100%;
+    max-width: min(760px, 150vh);
   }
 
   .hud {
-    width: 100%;
-    max-width: 760px;
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 10px 16px;
   }
 
   h1 {
@@ -85,8 +95,9 @@
   .v { font-size: 22px; font-weight: 700; line-height: 1; }
   .v.best { color: var(--goal); }
 
-  #restart, #pause {
+  #restart, #pause, #sound {
     align-self: flex-end;
+    touch-action: manipulation;
     font: inherit;
     font-size: 11px;
     letter-spacing: 0.14em;
@@ -99,19 +110,23 @@
     cursor: pointer;
   }
 
-  #restart:hover, #pause:hover { color: var(--bone); border-color: var(--husk); }
+  #restart:hover, #pause:hover, #sound:hover { color: var(--bone); border-color: var(--husk); }
 
-  #restart:focus-visible, #pause:focus-visible {
+  #restart:focus-visible, #pause:focus-visible, #sound:focus-visible {
     outline: 2px solid var(--goal);
     outline-offset: 2px;
   }
 
   #pause { min-width: 76px; }
+  #sound { min-width: 86px; }
+
+  @media (pointer: coarse) {
+    #restart, #pause, #sound { padding: 11px 13px; }
+    .boon { width: 100%; max-width: 260px; padding: 14px 12px; }
+  }
 
   .stage {
     position: relative;
-    width: 100%;
-    max-width: 760px;
     aspect-ratio: 16 / 9;
     background: var(--stone);
     border: 2px solid var(--edge);
@@ -206,7 +221,6 @@
 
   #chips {
     width: 100%;
-    max-width: 760px;
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
@@ -225,7 +239,6 @@
 
   footer {
     width: 100%;
-    max-width: 760px;
     display: flex;
     flex-wrap: wrap;
     gap: 6px 18px;
@@ -254,6 +267,7 @@
     <div class="stat"><span class="k">Depth</span><span class="v" id="depth">1</span></div>
     <div class="stat"><span class="k">Husks</span><span class="v" id="husks">0</span></div>
     <div class="stat"><span class="k">Deepest</span><span class="v best" id="best">1</span></div>
+    <button id="sound" type="button">Sound on</button>
     <button id="pause" type="button">Pause</button>
     <button id="restart" type="button">Restart</button>
   </div>
@@ -297,6 +311,84 @@
 
   const C = getComputedStyle(document.documentElement);
   const ink = (n) => C.getPropertyValue(n).trim();
+
+  /* ---- audio: synthesised, no files. iOS only allows a context inside a gesture. ---- */
+  const soundBtn = document.getElementById("sound");
+  let AC = null, bus = null, muted = false;
+
+  try { muted = localStorage.getItem("husk-mute") === "1"; } catch {}
+  soundBtn.textContent = muted ? "Sound off" : "Sound on";
+
+  function unlock() {
+    if (!AC) {
+      const Ctor = window.AudioContext || window.webkitAudioContext;
+      if (!Ctor) return null;
+      AC = new Ctor();
+      bus = AC.createGain();
+      bus.gain.value = 0.5;
+      bus.connect(AC.destination);
+    }
+    if (AC.state !== "running") AC.resume().catch(() => {});
+    return AC;
+  }
+
+  function tone(f0, f1, dur, type, vol, delay) {
+    if (muted) return;
+    const c = unlock();
+    if (!c) return;
+    const t = c.currentTime + (delay || 0);
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type || "square";
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(bus);
+    o.start(t);
+    o.stop(t + dur + 0.03);
+  }
+
+  function crunch(dur, vol) {
+    if (muted) return;
+    const c = unlock();
+    if (!c) return;
+    const n = Math.floor(c.sampleRate * dur);
+    const buf = c.createBuffer(1, n, c.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const src = c.createBufferSource();
+    const lp = c.createBiquadFilter();
+    const g = c.createGain();
+    src.buffer = buf;
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(1400, c.currentTime);
+    lp.frequency.exponentialRampToValueAtTime(200, c.currentTime + dur);
+    g.gain.value = vol;
+    src.connect(lp).connect(g).connect(bus);
+    src.start();
+  }
+
+  const sfx = {
+    jump: (air) => tone(air ? 520 : 400, air ? 880 : 700, 0.1, "square", 0.14),
+    land: () => tone(190, 90, 0.07, "sine", 0.11),
+    die: () => { tone(260, 50, 0.3, "sawtooth", 0.16); crunch(0.26, 0.2); },
+    shield: () => { tone(900, 1500, 0.11, "triangle", 0.16); tone(1300, 1800, 0.1, "sine", 0.08, 0.05); },
+    gate: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.16, "triangle", 0.14, i * 0.075)),
+    boon: () => [392, 523, 659].forEach((f, i) => tone(f, f, 0.3, "triangle", 0.12, i * 0.04))
+  };
+
+  soundBtn.addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    muted = !muted;
+    soundBtn.textContent = muted ? "Sound off" : "Sound on";
+    try { localStorage.setItem("husk-mute", muted ? "1" : "0"); } catch {}
+    if (!muted) sfx.land();
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && AC && AC.state !== "running") AC.resume().catch(() => {});
+  });
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   let scale = 1, depth = 1, best = 1, husks = [], level, player;
@@ -403,6 +495,7 @@
     state = "dead";
     flash = reduced ? 0 : 1;
     shake = reduced ? 0 : 7;
+    sfx.die();
     husks.push({ x: Math.round(player.x), y: Math.round(player.y), w: PW, h: PH, husk: true });
     husksEl.textContent = husks.length;
     waitTo = performance.now() + 420;
@@ -410,6 +503,7 @@
 
   function clear() {
     state = "cleared";
+    sfx.gate();
     waitTo = performance.now() + 700;
   }
 
@@ -457,6 +551,7 @@
 
   function take(k) {
     if (state !== "choosing") return;
+    sfx.boon();
     perks[k]++;
     offered = [];
     choicesEl.hidden = true;
@@ -481,7 +576,9 @@
     if (iFrames > 0) iFrames -= dt;
 
     if (buffered > 0 && (coyote > 0 || airLeft > 0)) {
-      if (coyote <= 0) airLeft--;
+      const air = coyote <= 0;
+      if (air) airLeft--;
+      sfx.jump(air);
       p.vy = -jumpVel();
       buffered = -1;
       coyote = 0;
@@ -503,6 +600,7 @@
       if (p.vy > 0 && prevBottom <= s.y + 1) {
         p.y = s.y - PH;
         if (p.vy > 220) p.squash = 0.3;
+        if (p.vy > 60) sfx.land();
         p.vy = 0;
         p.grounded = true;
       } else if (p.vy < 0 && p.y - p.vy * dt >= s.y + s.h - 1) {
@@ -524,6 +622,7 @@
       if (p.x + PW > s.x && p.x < s.x + s.w && p.y + PH > s.y - 7 && p.y + PH < s.y + 6) {
         if (shields > 0 && iFrames <= 0) {
           shields--;
+          sfx.shield();
           iFrames = 0.6;
           p.vy = -jumpVel() * 0.75;
           flash = reduced ? 0 : 0.6;
@@ -686,6 +785,7 @@
   }
 
   addEventListener("keydown", (e) => {
+    if (!muted) unlock();
     if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
       e.preventDefault();
       if (paused) return setPaused(false);
@@ -716,6 +816,7 @@
 
   const stage = document.querySelector(".stage");
   stage.addEventListener("pointerdown", (e) => {
+    if (!muted) unlock();          // iOS: the context must be born in a gesture
     if (state === "choosing") return;
     e.preventDefault();
     if (paused) return setPaused(false);
